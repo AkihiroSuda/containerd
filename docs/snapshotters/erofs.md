@@ -206,8 +206,8 @@ such as `overlayfs`. It reads the files of the EROFS image in user space with
 layer, so it needs neither the kernel EROFS module nor loop devices, and works
 in a user namespace.
 
-When the EROFS snapshotter is not available, images with the `erofs` OS feature
-are unpacked this way by default:
+When the EROFS snapshotter is not available, or in a user namespace, images
+with the `erofs` OS feature are unpacked this way by default:
 
 ```bash
 $ ctr image pull --platform "linux(+erofs)/amd64" <image>

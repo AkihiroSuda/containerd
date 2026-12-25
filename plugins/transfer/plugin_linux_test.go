@@ -26,6 +26,7 @@ import (
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/platforms"
 	"github.com/containerd/plugin"
+	"github.com/moby/sys/userns"
 )
 
 func TestConfigureUnpackPlatformsDefaultConfigSkipsUnavailableErofsDiffer(t *testing.T) {
@@ -70,12 +71,15 @@ func TestConfigureUnpackPlatformsDefaultConfigPrefersErofsDiffer(t *testing.T) {
 	erofsSpec := defaultSpec
 	erofsSpec.OSFeatures = []string{"erofs"}
 
+	defaultApplier := &testApplier{}
+	erofsApplier := &testApplier{}
+
 	ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{
 		defaults.DefaultSnapshotter: &testSnapshotter{},
 		"erofs":                     &testSnapshotter{},
 	}, []*plugin.Registration{
-		newTestDiffPlugin(defaults.DefaultDiffer, testApplier{}, nil, defaultSpec),
-		newTestDiffPlugin("erofs", testApplier{}, nil, erofsSpec),
+		newTestDiffPlugin(defaults.DefaultDiffer, defaultApplier, nil, defaultSpec),
+		newTestDiffPlugin("erofs", erofsApplier, nil, erofsSpec),
 	})
 	lc := &local.TransferConfig{}
 
@@ -89,7 +93,99 @@ func TestConfigureUnpackPlatformsDefaultConfigPrefersErofsDiffer(t *testing.T) {
 	if lc.UnpackPlatforms[0].SnapshotterKey != defaults.DefaultSnapshotter {
 		t.Fatalf("expected default snapshotter, got %q", lc.UnpackPlatforms[0].SnapshotterKey)
 	}
+	if userns.RunningInUserNS() {
+		if lc.UnpackPlatforms[1].SnapshotterKey != defaults.DefaultSnapshotter {
+			t.Fatalf("expected default snapshotter in user namespace, got %q", lc.UnpackPlatforms[1].SnapshotterKey)
+		}
+		if lc.UnpackPlatforms[1].Applier != defaultApplier {
+			t.Fatalf("expected default differ in user namespace, got %T", lc.UnpackPlatforms[1].Applier)
+		}
+		return
+	}
 	if lc.UnpackPlatforms[1].SnapshotterKey != "erofs" {
 		t.Fatalf("expected erofs snapshotter, got %q", lc.UnpackPlatforms[1].SnapshotterKey)
+	}
+	if lc.UnpackPlatforms[1].Applier != erofsApplier {
+		t.Fatalf("expected erofs differ, got %T", lc.UnpackPlatforms[1].Applier)
+	}
+}
+
+func TestConfigureUnpackPlatformsDefaultConfigUserNS(t *testing.T) {
+	defaultSpec := platforms.DefaultSpec()
+	erofsSpec := erofsPlatformSpec()
+
+	defaultApplier := &testApplier{}
+	erofsApplier := &testApplier{}
+
+	tests := []struct {
+		name                string
+		unpackConfig        []unpackConfiguration
+		expectedSnapshotter string
+		expectedApplier     *testApplier
+		expectedCount       int
+		erofsIndex          int
+	}{
+		{
+			name:                "outside userns prefers erofs when available",
+			unpackConfig:        defaultUnpackConfigFor(false),
+			expectedSnapshotter: "erofs",
+			expectedApplier:     erofsApplier,
+			expectedCount:       2,
+			erofsIndex:          1,
+		},
+		{
+			name:                "inside userns falls back to default even when erofs plugins initialize",
+			unpackConfig:        defaultUnpackConfigFor(true),
+			expectedSnapshotter: defaults.DefaultSnapshotter,
+			expectedApplier:     defaultApplier,
+			expectedCount:       2,
+			erofsIndex:          1,
+		},
+		{
+			name: "explicit unpack_config is preserved",
+			unpackConfig: []unpackConfiguration{
+				{
+					Platform:    platforms.FormatAll(erofsSpec),
+					Snapshotter: "erofs",
+					Differ:      "erofs",
+				},
+			},
+			expectedSnapshotter: "erofs",
+			expectedApplier:     erofsApplier,
+			expectedCount:       1,
+			erofsIndex:          0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{
+				defaults.DefaultSnapshotter: &testSnapshotter{},
+				"erofs":                     &testSnapshotter{},
+			}, []*plugin.Registration{
+				newTestDiffPlugin(defaults.DefaultDiffer, defaultApplier, nil, defaultSpec),
+				newTestDiffPlugin("erofs", erofsApplier, nil, erofsSpec),
+			})
+			cfg := defaultConfig()
+			cfg.UnpackConfiguration = tc.unpackConfig
+			lc := &local.TransferConfig{}
+
+			if err := configureUnpackPlatforms(ic, ms, cfg, lc); err != nil {
+				t.Fatal(err)
+			}
+			if len(lc.UnpackPlatforms) != tc.expectedCount {
+				t.Fatalf("expected %d unpack platforms, got %d", tc.expectedCount, len(lc.UnpackPlatforms))
+			}
+			got := lc.UnpackPlatforms[tc.erofsIndex]
+			if !got.Platform.Match(erofsSpec) {
+				t.Fatal("expected unpack platform to match erofs platform")
+			}
+			if got.SnapshotterKey != tc.expectedSnapshotter {
+				t.Fatalf("expected snapshotter %q, got %q", tc.expectedSnapshotter, got.SnapshotterKey)
+			}
+			if got.Applier != tc.expectedApplier {
+				t.Fatalf("expected applier %p, got %p", tc.expectedApplier, got.Applier)
+			}
+		})
 	}
 }
