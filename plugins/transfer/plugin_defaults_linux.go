@@ -19,6 +19,7 @@ package transfer
 import (
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/platforms"
+	"github.com/moby/sys/userns"
 
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -31,26 +32,32 @@ func erofsPlatformSpec() specs.Platform {
 }
 
 func defaultUnpackConfig() []unpackConfiguration {
-	return []unpackConfiguration{
+	return defaultUnpackConfigFor(userns.RunningInUserNS())
+}
+
+func defaultUnpackConfigFor(inUserNS bool) []unpackConfiguration {
+	configs := []unpackConfiguration{
 		{
 			Platform:    platforms.Format(platforms.DefaultSpec()),
 			Snapshotter: defaults.DefaultSnapshotter,
 			Differ:      defaults.DefaultDiffer,
 		},
-
-		{
+	}
+	if !inUserNS {
+		configs = append(configs, unpackConfiguration{
 			Platform:    platforms.FormatAll(erofsPlatformSpec()),
 			Snapshotter: "erofs",
 			Differ:      "erofs",
 			Optional:    true,
-		},
-		// Without the EROFS snapshotter, extract EROFS native images with
-		// the default snapshotter and differ.
-		{
-			Platform:    platforms.FormatAll(erofsPlatformSpec()),
-			Snapshotter: defaults.DefaultSnapshotter,
-			Differ:      defaults.DefaultDiffer,
-			fallback:    true,
-		},
+		})
 	}
+	// Without the EROFS snapshotter, or in a user namespace where EROFS cannot
+	// be mounted, extract EROFS native images with the default snapshotter and
+	// differ.
+	return append(configs, unpackConfiguration{
+		Platform:    platforms.FormatAll(erofsPlatformSpec()),
+		Snapshotter: defaults.DefaultSnapshotter,
+		Differ:      defaults.DefaultDiffer,
+		fallback:    true,
+	})
 }
